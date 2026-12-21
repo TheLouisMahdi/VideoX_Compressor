@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: v1.4.4-free
+      RELEASE_TAG: v1.4.4-free.1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -63,32 +63,51 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "FFprobe failed: $profile" }
           }
 
-      - name: Smoke test and package
+      - name: Package and test extracted distribution
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $app = (Resolve-Path 'dist/VideoX/VideoX.exe').Path
-          $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -PassThru
+          Copy-Item LICENSE 'dist/VideoX/LICENSE'
+          @(
+            'VideoX Compressor v1.4.4'
+            'Extract the complete archive and run VideoX.exe. No activation or device ID is required.'
+            'Keep the ffmpeg and _internal directories together with VideoX.exe.'
+            'VideoX usage terms are in LICENSE. FFmpeg profiles retain their own notices and source references.'
+          ) | Set-Content 'dist/VideoX/README.txt' -Encoding utf8
+          if (Get-ChildItem 'dist/VideoX' -Recurse -File -Include license.key,license_state.json) { throw 'Unexpected activation file' }
+          python -c "import shutil; shutil.make_archive('VideoX', 'zip', root_dir='dist', base_dir='VideoX')"
+          if ($LASTEXITCODE -ne 0) { throw 'Archive creation failed' }
+          python -m zipfile -t VideoX.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Archive integrity check failed' }
+
+          $extracted = Join-Path $env:RUNNER_TEMP 'VideoX (1)'
+          Expand-Archive -LiteralPath 'VideoX.zip' -DestinationPath $extracted
+          $bundle = Join-Path $extracted 'VideoX'
+          foreach ($file in @('VideoX.exe', '_internal/_tcl_data/init.tcl', '_internal/_tk_data/tk.tcl', '_internal/_tk_data/ttk/ttk.tcl', '_internal/python311.dll', '_internal/tcl86t.dll', '_internal/tk86t.dll')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bundle $file) -PathType Leaf)) { throw "Missing packaged component: $file" }
+          }
+          # Ensure the executable uses bundled libraries rather than runner-installed Python/Tk.
+          $env:TCL_LIBRARY = Join-Path $extracted 'nonexistent-tcl'
+          $env:TK_LIBRARY = Join-Path $extracted 'nonexistent-tk'
+          Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $app = Join-Path $bundle 'VideoX.exe'
+          $process = Start-Process -FilePath $app -WorkingDirectory $bundle -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(60)
             do {
               Start-Sleep -Seconds 2
               $process.Refresh()
-              if ($process.HasExited) { throw "VideoX exited during startup: $($process.ExitCode)" }
+              if ($process.HasExited) { throw "Extracted VideoX exited during startup: $($process.ExitCode)" }
             } until ($process.MainWindowTitle -eq 'VideoX Compressor - v1.4.4' -or (Get-Date) -ge $deadline)
-            if ($process.MainWindowTitle -ne 'VideoX Compressor - v1.4.4') { throw 'Main window did not appear' }
+            if ($process.MainWindowTitle -ne 'VideoX Compressor - v1.4.4') { throw 'Extracted main window did not appear' }
+            Start-Sleep -Seconds 5
+            $process.Refresh()
+            if ($process.HasExited -or $process.MainWindowTitle -ne 'VideoX Compressor - v1.4.4') { throw 'Extracted app did not remain ready' }
+            Write-Host 'Extracted portable VideoX started successfully.'
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
           }
-          Copy-Item LICENSE 'dist/VideoX/LICENSE'
-          @(
-            'VideoX Compressor v1.4.4'
-            'Extract this archive and run VideoX.exe. No activation or device ID is required.'
-            'Keep the ffmpeg and _internal directories together with VideoX.exe.'
-            'VideoX usage terms are in LICENSE. FFmpeg profiles retain their own notices and source references.'
-          ) | Set-Content 'dist/VideoX/README.txt' -Encoding utf8
-          if (Get-ChildItem 'dist/VideoX' -Recurse -File -Include license.key,license_state.json) { throw 'Unexpected activation file' }
-          Compress-Archive -Path 'dist/VideoX' -DestinationPath 'VideoX.zip' -CompressionLevel Optimal
           $digest = (Get-FileHash 'VideoX.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  VideoX.zip" | Set-Content 'VideoX.zip.sha256' -Encoding ascii
 
@@ -96,5 +115,5 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          gh release create $env:RELEASE_TAG VideoX.zip VideoX.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'VideoX Compressor v1.4.4 - No Activation' --notes 'Windows build with the activation UI and license checks removed. No device ID or license.key is needed. Existing FFmpeg profiles are included. Project LICENSE and third-party notices remain applicable.' --latest
+          gh release create $env:RELEASE_TAG VideoX.zip VideoX.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'VideoX Compressor v1.4.4 - Portable Tk hotfix' --notes 'Fixes missing Tcl/Tk runtime data in the portable ZIP. Includes both Tcl/Tk libraries explicitly and validates startup from the extracted archive in a path with spaces and parentheses. No activation or Device ID required. Existing FFmpeg profiles and third-party notices are preserved.' --latest
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

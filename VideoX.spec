@@ -1,7 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
+import tkinter
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all
 
 datas = []
+if sys.platform == 'win32':
+    tcl_root = Path(sys.base_prefix) / 'tcl'
+    for library, version, destination, entry in (
+        ('tcl', tkinter.TclVersion, '_tcl_data', 'init.tcl'),
+        ('tk', tkinter.TkVersion, '_tk_data', 'tk.tcl'),
+    ):
+        source = tcl_root / f'{library}{version}'
+        if not (source / entry).is_file():
+            raise FileNotFoundError(source / entry)
+        datas.append((str(source), destination))
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('tkinterdnd2')
